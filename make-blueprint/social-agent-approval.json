@@ -1,0 +1,192 @@
+{
+  "_meta": {
+    "name": "Claude Social Agent — Approval & Publish",
+    "version": "1.0",
+    "author": "Autooly (autooly.com)",
+    "description": "Two-scenario system. Scenario 1 receives the post batch from Python and sends approval emails. Scenario 2 handles approve/reject actions and publishes to Buffer.",
+    "setup_steps": [
+      "1. Import this blueprint into Make.com via Scenarios > Import Blueprint",
+      "2. Connect your Gmail module to your Google account",
+      "3. Connect your Buffer module to your Buffer account",
+      "4. Connect your Google Sheets module and point to your content log spreadsheet",
+      "5. Copy the Webhook URL from Scenario 1 into MAKE_INBOUND_WEBHOOK_URL in your .env file",
+      "6. Copy the Webhook URL from Scenario 2 into MAKE_PUBLISH_WEBHOOK_URL in your .env file",
+      "7. Test by running: python -m agent.main generate --send"
+    ]
+  },
+  "scenario_1": {
+    "name": "1. Inbound — Receive Batch & Send Approval Emails",
+    "trigger": "Custom Webhook",
+    "modules": [
+      {
+        "step": 1,
+        "module": "Webhooks > Custom webhook",
+        "label": "Receive post batch from Python",
+        "note": "Copy this webhook URL into MAKE_INBOUND_WEBHOOK_URL in your .env",
+        "output_structure": {
+          "batch_id": "string",
+          "auto_publish": "boolean",
+          "sent_at": "string (ISO date)",
+          "posts": [
+            {
+              "id": "string",
+              "platform": "linkedin | facebook | instagram",
+              "content": "object (platform-specific fields)",
+              "image_url": "string (fal.ai URL)",
+              "pillar": "string",
+              "topic": "string",
+              "generated_at": "string (ISO date)"
+            }
+          ]
+        }
+      },
+      {
+        "step": 2,
+        "module": "Flow Control > Iterator",
+        "label": "Split posts array into individual items",
+        "config": {
+          "array": "{{1.posts}}"
+        }
+      },
+      {
+        "step": 3,
+        "module": "Gmail > Send an email",
+        "label": "Send approval email per post",
+        "config": {
+          "to": "kulthum@bwksystems.co",
+          "subject": "[Autooly] Approve post: {{2.platform | upper}} — Week {{2.batch_id}}",
+          "body_type": "HTML",
+          "body": "<!-- Email Template -->\n<div style='font-family: sans-serif; max-width: 600px; margin: 0 auto; background: #F5F0E8; padding: 32px; border-radius: 12px;'>\n  <h2 style='color: #1C1916; font-size: 22px; margin-bottom: 4px;'>Post ready for review</h2>\n  <p style='color: #7A7062; font-size: 14px; margin-top: 0;'>{{2.platform | upper}} · {{2.pillar}} · {{2.batch_id}}</p>\n  <hr style='border: none; border-top: 1px solid #E2D9CC; margin: 20px 0;'>\n  <h3 style='color: #5C3D2E;'>Content</h3>\n  <pre style='background: #fff; padding: 16px; border-radius: 8px; white-space: pre-wrap; font-size: 14px; color: #1C1916;'>{{2.content | formatJSON}}</pre>\n  <h3 style='color: #5C3D2E;'>Image</h3>\n  <img src='{{2.image_url}}' style='width: 100%; border-radius: 8px; margin-bottom: 16px;' />\n  <div style='display: flex; gap: 12px; margin-top: 24px;'>\n    <a href='{{SCENARIO_2_WEBHOOK_URL}}?action=approve&post_id={{2.id}}&batch_id={{2.batch_id}}&platform={{2.platform}}' style='background: #5C3D2E; color: #fff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: bold;'>Approve &amp; Schedule</a>\n    <a href='{{SCENARIO_2_WEBHOOK_URL}}?action=reject&post_id={{2.id}}&batch_id={{2.batch_id}}&platform={{2.platform}}' style='background: #E2D9CC; color: #1C1916; padding: 12px 24px; border-radius: 8px; text-decoration: none;'>Reject</a>\n  </div>\n</div>"
+        }
+      },
+      {
+        "step": 4,
+        "module": "Google Sheets > Add a Row",
+        "label": "Log batch as pending in content log",
+        "config": {
+          "spreadsheet": "Autooly Content Log",
+          "sheet": "Posts",
+          "columns": {
+            "A": "{{2.id}}",
+            "B": "{{2.platform}}",
+            "C": "{{2.batch_id}}",
+            "D": "{{2.pillar}}",
+            "E": "pending_approval",
+            "F": "{{2.generated_at}}",
+            "G": "",
+            "H": ""
+          },
+          "column_headers": ["post_id", "platform", "batch_id", "pillar", "status", "generated_at", "approved_at", "published_url"]
+        }
+      }
+    ]
+  },
+  "scenario_2": {
+    "name": "2. Approval Handler — Approve or Reject & Publish",
+    "trigger": "Custom Webhook",
+    "note": "This webhook is called when Kulthum clicks Approve or Reject in the email",
+    "modules": [
+      {
+        "step": 1,
+        "module": "Webhooks > Custom webhook",
+        "label": "Receive approval action",
+        "note": "Copy this webhook URL into SCENARIO_2_WEBHOOK_URL in the email template above",
+        "expected_params": {
+          "action": "approve | reject",
+          "post_id": "string",
+          "batch_id": "string",
+          "platform": "string"
+        }
+      },
+      {
+        "step": 2,
+        "module": "Flow Control > Router",
+        "label": "Route by action",
+        "branches": [
+          {
+            "name": "Approve",
+            "condition": "{{1.action}} = approve",
+            "modules": [
+              {
+                "step": "2A-1",
+                "module": "Buffer > Create an Update",
+                "label": "Schedule post to Buffer",
+                "config": {
+                  "profile_id": "YOUR_BUFFER_PROFILE_ID",
+                  "text": "{{1.content.hook}}\n\n{{1.content.body}}\n\n{{1.content.cta}}\n\n{{join(1.content.hashtags, ' ')}}",
+                  "media_link": "{{1.image_url}}",
+                  "scheduled_at": "next Monday 09:00",
+                  "note": "For Facebook use content.headline + content.body + content.cta. For Instagram use content.caption + content.full_caption + hashtags."
+                }
+              },
+              {
+                "step": "2A-2",
+                "module": "Gmail > Send an email",
+                "label": "Send confirmation email",
+                "config": {
+                  "to": "kulthum@bwksystems.co",
+                  "subject": "[Autooly] Post scheduled: {{1.platform | upper}} — {{1.post_id}}",
+                  "body": "Your {{1.platform}} post has been approved and scheduled in Buffer."
+                }
+              },
+              {
+                "step": "2A-3",
+                "module": "Google Sheets > Update a Row",
+                "label": "Update post status to published",
+                "config": {
+                  "filter": "post_id = {{1.post_id}}",
+                  "update": {
+                    "E": "scheduled",
+                    "G": "{{now | formatDate('YYYY-MM-DDTHH:mm:ss')}}"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "name": "Reject",
+            "condition": "{{1.action}} = reject",
+            "modules": [
+              {
+                "step": "2B-1",
+                "module": "Gmail > Send an email",
+                "label": "Notify Kulthum of rejection",
+                "config": {
+                  "to": "kulthum@bwksystems.co",
+                  "subject": "[Autooly] Post rejected: {{1.platform | upper}} — {{1.post_id}}",
+                  "body": "Post {{1.post_id}} was rejected. Run 'python -m agent.main generate' to create a new batch."
+                }
+              },
+              {
+                "step": "2B-2",
+                "module": "Google Sheets > Update a Row",
+                "label": "Update post status to rejected",
+                "config": {
+                  "filter": "post_id = {{1.post_id}}",
+                  "update": {
+                    "E": "rejected",
+                    "G": "{{now | formatDate('YYYY-MM-DDTHH:mm:ss')}}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "google_sheets_template": {
+    "name": "Autooly Content Log",
+    "sheet": "Posts",
+    "columns": [
+      "A: post_id",
+      "B: platform",
+      "C: batch_id",
+      "D: pillar",
+      "E: status (pending_approval | scheduled | published | rejected)",
+      "F: generated_at",
+      "G: approved_at",
+      "H: published_url"
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+# Environment variables — never commit API keys
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Data — queue and history are runtime files, not source code
+data/posts_queue.json
+data/posts_history.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# VS Code
+.vscode/
